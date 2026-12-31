@@ -3,7 +3,7 @@ FROM python:3.12-slim
 # ffmpeg video ke liye, cairo engine ke liye, Hindi font subtitle ke liye
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg libcairo2-dev pkg-config gcc \
-    fonts-noto-core fonts-noto-devanagari fonts-dejavu-core \
+    fonts-noto-core fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
