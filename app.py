@@ -5,7 +5,7 @@ cutout_engine.py (2D paper-cutout engine) ko app se jodta hai:
 title + Hindi script + photos + voiceover -> automatic MP4 render.
 Chalana: ./run.sh  phir browser me http://localhost:8765
 """
-import os, sys, json, math, time, uuid, threading, subprocess, traceback
+import os, sys, json, math, time, uuid, threading, subprocess, traceback, gc
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
@@ -19,12 +19,12 @@ import cairo
 from PIL import Image
 from cutout_engine import (
     Camera2D, VideoWriter30FPS, draw_top_title_banner, draw_torn_paper_subtitle,
-    composite_torn_paper_transition, composite_pil_onto_cairo, apply_paper_grain,
+    composite_torn_paper_transition, pil_to_cairo_surface, apply_paper_grain,
     generate_warm_nostalgia_bgm, mix_voiceover_and_nostalgia_audio, get_canvas_size,
 )
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024
 
 @app.after_request
 def add_cors(resp):
@@ -44,13 +44,18 @@ def audio_duration(path):
          "-of", "csv=p=0", path], capture_output=True, text=True)
     return float(out.stdout.strip() or 0)
 
-def cover_fit(img, w, h):
-    img = img.convert("RGB")
-    scale = max(w / img.width, h / img.height)
-    nw, nh = int(img.width * scale + 0.5), int(img.height * scale + 0.5)
-    img = img.resize((nw, nh), Image.LANCZOS)
-    x, y = (nw - w) // 2, (nh - h) // 2
-    return img.crop((x, y, x + w, y + h))
+def cover_fit(path, w, h):
+    """Photo kholo, pehle halki karo (badi photo RAM khaati hai), phir cover-fit."""
+    with Image.open(path) as img:
+        img.draft("RGB", (1600, 1600))  # JPEG ko decode par hi chhota karo
+        img = img.convert("RGB")
+        if max(img.size) > 1600:
+            img.thumbnail((1600, 1600), Image.LANCZOS)
+        scale = max(w / img.width, h / img.height)
+        nw, nh = int(img.width * scale + 0.5), int(img.height * scale + 0.5)
+        img = img.resize((nw, nh), Image.LANCZOS)
+        x, y = (nw - w) // 2, (nh - h) // 2
+        return img.crop((x, y, x + w, y + h))
 
 def subtitle_chunks(script, total_dur):
     """Script ko 4-7 shabd ke tukdon me baanto, samay shabd-ginti ke hisaab se."""
@@ -76,7 +81,7 @@ def render_job(job_id, title, script, photo_paths, voice_mode, audio_path, aspec
     job = JOBS[job_id]
     try:
         w, h = get_canvas_size(aspect)
-        fps = 30
+        fps = 24  # 720p 24fps: free tier (512MB) par surakshit
         work = os.path.join(OUTPUTS, job_id)
         os.makedirs(work, exist_ok=True)
 
@@ -114,17 +119,23 @@ def render_job(job_id, title, script, photo_paths, voice_mode, audio_path, aspec
         mix_path = os.path.join(work, "mix.wav")
         mix_voiceover_and_nostalgia_audio(vo_path, mix_path, transition_times=transitions)
 
-        # --- Photos taiyaar ---
+        # --- Photos taiyaar: har photo ek baar cairo surface banti hai ---
         job.update(status="render", progress=20, message="Video render ho raha hai...")
-        photos = [cover_fit(Image.open(p), w, h) for p in photo_paths]
+        photo_surfs = []
+        for p in photo_paths:
+            photo_surfs.append(pil_to_cairo_surface(cover_fit(p, w, h)))
+        gc.collect()
         subs = subtitle_chunks(script, total_dur)
         out_mp4 = os.path.join(work, "video.mp4")
         writer = VideoWriter30FPS(out_mp4, w, h, mix_path, fps=fps)
         total_frames = int(total_dur * fps)
-        trans_frames = int(0.5 * fps)
 
-        def scene_surface(idx, t_in_scene, t_abs):
-            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+        # Teen surface baar-baar reuse hote hain, har frame naye nahi bante
+        surf_a = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+        surf_b = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+        surf_out = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+
+        def scene_surface(surf, idx, t_in_scene, t_abs):
             ctx = cairo.Context(surf)
             ctx.set_source_rgb(0.08, 0.07, 0.10); ctx.paint()
             prog = t_in_scene / scene_dur if scene_dur else 0
@@ -132,9 +143,10 @@ def render_job(job_id, title, script, photo_paths, voice_mode, audio_path, aspec
             cam = Camera2D.ken_burns(w, h, prog,
                                      z0=1.02 if zoom_in else 1.14,
                                      z1=1.14 if zoom_in else 1.02,
-                                     px0=-18 if zoom_in else 18, px1=18 if zoom_in else -18)
+                                     px0=-12 if zoom_in else 12, px1=12 if zoom_in else -12)
             ctx.save(); cam.apply(ctx)
-            composite_pil_onto_cairo(ctx, photos[idx], screen_space=False)
+            ctx.set_source_surface(photo_surfs[idx], 0, 0)
+            ctx.paint()
             ctx.restore()
             # halka andhera kinara (vignette jaisa)
             ctx.set_source_rgba(0, 0, 0, 0.12); ctx.rectangle(0, h * 0.78, w, h * 0.22); ctx.fill()
@@ -146,33 +158,29 @@ def render_job(job_id, title, script, photo_paths, voice_mode, audio_path, aspec
                     draw_torn_paper_subtitle(ctx, w, h, txt)
                     break
             apply_paper_grain(ctx, w, h)
+            surf.flush()
             return surf
 
         for f in range(total_frames):
             t_abs = f / fps
             idx = min(n - 1, int(t_abs // scene_dur))
             t_in = t_abs - idx * scene_dur
-            surf = scene_surface(idx, t_in, t_abs)
+            scene_surface(surf_a, idx, t_in, t_abs)
             # agle scene me torn-paper transition
             if idx < n - 1 and t_in > scene_dur - 0.5:
                 p = (t_in - (scene_dur - 0.5)) / 0.5
-                nxt = scene_surface(idx + 1, 0.0, t_abs)
-                surf = composite_torn_paper_transition(surf, nxt, p)
-            writer.write_surface(surf)
-            if f % 30 == 0:
-                job["progress"] = 20 + int(75 * f / total_frames)
+                scene_surface(surf_b, idx + 1, 0.0, t_abs)
+                composite_torn_paper_transition(surf_a, surf_b, p, out=surf_out)
+                surf_out.flush()
+                writer.write_surface(surf_out)
+            else:
+                writer.write_surface(surf_a)
+            if f % 24 == 0:
+                job["progress"] = 20 + int(78 * f / total_frames)
                 job["message"] = f"Video render ho raha hai... {job['progress']}%"
         writer.close()
-        # Mobile download ke liye size chhota karo (tunnel par bada file atak jata hai)
-        job.update(status="render", progress=97, message="Video chhota kar raha hoon...")
-        small = os.path.join(work, "video-small.mp4")
-        r = subprocess.run(["ffmpeg", "-y", "-i", out_mp4, "-c:v", "libx264",
-                            "-preset", "veryfast", "-crf", "30", "-maxrate", "600k",
-                            "-bufsize", "1200k", "-c:a", "aac", "-b:a", "96k",
-                            "-movflags", "+faststart", small],
-                           capture_output=True)
-        if r.returncode == 0 and os.path.getsize(small) > 0:
-            os.replace(small, out_mp4)
+        del photo_surfs, surf_a, surf_b, surf_out
+        gc.collect()
         job.update(status="done", progress=100, message="Video taiyaar hai!",
                    video=f"/outputs/{job_id}/video.mp4",
                    duration=round(total_dur, 1))
@@ -216,6 +224,8 @@ def api_render():
     photos = [f for f in request.files.getlist("photos") if f.filename]
     if not photos:
         return jsonify(error="Kam se kam ek photo upload karo"), 400
+    if len(photos) > 12:
+        return jsonify(error="Zyada se zyada 12 photo rakho"), 400
     if voice_mode == "tts" and not script:
         return jsonify(error="Voiceover ke liye script likho, ya voice option badlo"), 400
     job_id = uuid.uuid4().hex[:10]

@@ -13,7 +13,8 @@ COPY app.py cutout_engine.py index.html manifest.json sw.js ./
 COPY icons ./icons
 RUN mkdir -p uploads outputs
 
-ENV PORT=10000
+# RAM bachat: glibc arena aur numpy threads seemit
+ENV PORT=10000 MALLOC_ARENA_MAX=2 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONUNBUFFERED=1
 EXPOSE 10000
 # 1 worker (render jobs memory me hain), lamba timeout render ke liye
-CMD ["sh", "-c", "gunicorn --bind 0.0.0.0:${PORT} --workers 1 --threads 4 --timeout 900 app:app"]
+CMD ["sh", "-c", "gunicorn --bind 0.0.0.0:${PORT} --workers 1 --threads 2 --timeout 900 app:app"]

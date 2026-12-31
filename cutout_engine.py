@@ -69,10 +69,12 @@ def has_devanagari(text: str) -> bool:
 
 
 def get_canvas_size(aspect: str = "9:16") -> Tuple[int, int]:
+    # 720p: Railway free tier (512MB RAM) par 1080p render crash hota tha.
+    # 1280x720 / 720x1280 YouTube ke liye bilkul theek quality hai.
     norm = str(aspect or "9:16").strip().lower()
     if norm in ("16:9", "landscape", "long", "horizontal"):
-        return 1920, 1080
-    return 1080, 1920
+        return 1280, 720
+    return 720, 1280
 
 
 def hex_rgb(h: str) -> Tuple[float, float, float]:
@@ -97,14 +99,24 @@ def ease_out_back(t: float) -> float:
 
 
 def pil_to_cairo_surface(pil_img: Image.Image) -> cairo.ImageSurface:
-    rgba = pil_img.convert("RGBA")
-    arr = np.array(rgba, dtype=np.uint8)
-    a = arr[:, :, 3:4].astype(np.float32) / 255.0
-    bgra = np.empty_like(arr)
-    bgra[:, :, 0] = np.clip(arr[:, :, 2] * a[:, :, 0], 0, 255).astype(np.uint8)
-    bgra[:, :, 1] = np.clip(arr[:, :, 1] * a[:, :, 0], 0, 255).astype(np.uint8)
-    bgra[:, :, 2] = np.clip(arr[:, :, 0] * a[:, :, 0], 0, 255).astype(np.uint8)
-    bgra[:, :, 3] = arr[:, :, 3]
+    # Halka conversion: float32 ki poori copy nahi banti (512MB RAM ke liye).
+    if pil_img.mode == "RGB":
+        # Opaque photo: sirf channel order badlo, alpha=255
+        arr = np.asarray(pil_img, dtype=np.uint8)
+        bgra = np.empty((arr.shape[0], arr.shape[1], 4), dtype=np.uint8)
+        bgra[:, :, 0] = arr[:, :, 2]
+        bgra[:, :, 1] = arr[:, :, 1]
+        bgra[:, :, 2] = arr[:, :, 0]
+        bgra[:, :, 3] = 255
+    else:
+        rgba = pil_img if pil_img.mode == "RGBA" else pil_img.convert("RGBA")
+        arr = np.asarray(rgba, dtype=np.uint8)
+        a = arr[:, :, 3].astype(np.uint16)  # premultiply integer math se
+        bgra = np.empty_like(arr)
+        bgra[:, :, 0] = (arr[:, :, 2].astype(np.uint16) * a // 255).astype(np.uint8)
+        bgra[:, :, 1] = (arr[:, :, 1].astype(np.uint16) * a // 255).astype(np.uint8)
+        bgra[:, :, 2] = (arr[:, :, 0].astype(np.uint16) * a // 255).astype(np.uint8)
+        bgra[:, :, 3] = arr[:, :, 3]
     h, w = bgra.shape[:2]
     data = bytearray(bgra.tobytes())
     return cairo.ImageSurface.create_for_data(data, cairo.FORMAT_ARGB32, w, h, w * 4)
@@ -143,11 +155,13 @@ def composite_pil_onto_cairo(
 
 
 def get_paper_grain_surface(w: int, h: int, strength: float = 0.075) -> cairo.ImageSurface:
+    # Grain chhote size (1/4) par banta hai aur cache rehta hai;
+    # paint karte waqt Cairo use poore frame par scale kar deta hai.
     key = (w, h)
     if key in _GRAIN_CACHE:
         return _GRAIN_CACHE[key]
     rng = np.random.default_rng(42)
-    sw, sh = max(64, w // 2), max(64, h // 2)
+    sw, sh = max(64, w // 4), max(64, h // 4)
     noise = rng.normal(128, 34, (sh, sw)).clip(0, 255).astype(np.uint8)
     weave_x = (np.sin(np.linspace(0, sw * 0.55, sw))[None, :] * 9).astype(np.int16)
     weave_y = (np.sin(np.linspace(0, sh * 0.55, sh))[:, None] * 9).astype(np.int16)
@@ -157,8 +171,7 @@ def get_paper_grain_surface(w: int, h: int, strength: float = 0.075) -> cairo.Im
     rgba[:, :, 1] = np.clip(grain * 0.99, 0, 255).astype(np.uint8)
     rgba[:, :, 2] = np.clip(grain * 0.92, 0, 255).astype(np.uint8)
     rgba[:, :, 3] = int(255 * strength)
-    pil_g = Image.fromarray(rgba, mode="RGBA").resize((w, h), Image.BILINEAR)
-    surf = pil_to_cairo_surface(pil_g)
+    surf = pil_to_cairo_surface(Image.fromarray(rgba, mode="RGBA"))
     _GRAIN_CACHE[key] = surf
     return surf
 
@@ -167,7 +180,10 @@ def apply_paper_grain(ctx: cairo.Context, w: int, h: int, strength: float = 0.07
     grain = get_paper_grain_surface(w, h, strength=strength)
     ctx.save()
     ctx.identity_matrix()
-    ctx.set_source_surface(grain, 0, 0)
+    pattern = cairo.SurfacePattern(grain)
+    pattern.set_filter(cairo.FILTER_BILINEAR)
+    pattern.set_matrix(cairo.Matrix(xx=grain.get_width() / w, yy=grain.get_height() / h))
+    ctx.set_source(pattern)
     ctx.paint()
     ctx.restore()
 
@@ -208,10 +224,13 @@ def composite_torn_paper_transition(
     progress: float,
     direction: str = "left",
     seed: int = 7,
+    out: Optional[cairo.ImageSurface] = None,
 ) -> cairo.ImageSurface:
     w, h = surf_prev.get_width(), surf_prev.get_height()
     p = ease_in_out(progress)
-    out = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+    # out surface dobara use ho sakta hai — har frame nayi surface nahi banti
+    if out is None or out.get_width() != w or out.get_height() != h:
+        out = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
     ctx = cairo.Context(out)
     ctx.set_source_surface(surf_prev, 0, 0)
     ctx.paint()
@@ -265,6 +284,9 @@ def composite_torn_paper_transition(
     return out
 
 
+_BANNER_CACHE: Dict[tuple, Tuple[cairo.ImageSurface, int, int]] = {}
+
+
 def draw_top_title_banner(
     ctx: cairo.Context,
     w: int,
@@ -277,9 +299,27 @@ def draw_top_title_banner(
 ):
     if alpha <= 0.01 or not main_title:
         return
+    # Banner ek baar banta hai aur cache se lagta hai; canvas sirf
+    # banner jitna bada hai, poora frame nahi (RAM bachat).
+    scale_in = ease_out_back(min(1.0, t / 0.35)) if t < 0.35 else 1.0
+    key = (w, h, main_title, sub_tag, part_badge, round(alpha, 2), round(scale_in, 2))
+    cached = _BANNER_CACHE.get(key)
+    if cached is None:
+        if len(_BANNER_CACHE) > 24:
+            _BANNER_CACHE.clear()
+        cached = _render_title_banner(w, h, main_title, sub_tag, part_badge, alpha, scale_in)
+        _BANNER_CACHE[key] = cached
+    surf, x0, y0 = cached
+    ctx.save()
+    ctx.identity_matrix()
+    ctx.set_source_surface(surf, x0, y0)
+    ctx.paint()
+    ctx.restore()
+
+
+def _render_title_banner(w, h, main_title, sub_tag, part_badge, alpha, scale_in):
     is_vert = h > w
     cy = int(h * (0.145 if is_vert else 0.11))
-    scale_in = ease_out_back(min(1.0, t / 0.35)) if t < 0.35 else 1.0
 
     is_dev = has_devanagari(main_title)
     f_size = int(w * (0.052 if is_vert else 0.032))
@@ -293,7 +333,6 @@ def draw_top_title_banner(
     bw = min(int(w * 0.84), tw + pad_x * 2)
     bh = th + pad_y * 2
 
-    canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     layer = Image.new("RGBA", (bw + 80, bh + 120), (0, 0, 0, 0))
     ld = ImageDraw.Draw(layer)
     ox, oy = 40, 56
@@ -332,14 +371,24 @@ def draw_top_title_banner(
 
     px = (w - rotated.width) // 2
     py = cy - rotated.height // 2
-    canvas.alpha_composite(rotated, dest=(px, py))
 
+    # Badge ki jagah pehle tay karo taaki canvas utna hi bada bane
+    bx = by = None
     if part_badge:
         bx = min(w - 115, px + rotated.width - 55)
         by = max(95, py + 24)
+    x0 = min(px, bx - 70) if bx is not None else px
+    y0 = min(py, by - 70) if by is not None else py
+    x1 = max(px + rotated.width, bx + 70) if bx is not None else px + rotated.width
+    y1 = max(py + rotated.height, by + 70) if by is not None else py + rotated.height
+    canvas = Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 0))
+    canvas.alpha_composite(rotated, dest=(px - x0, py - y0))
+
+    if part_badge:
+        cbx, cby = bx - x0, by - y0
         star_pts = [
-            (bx + math.cos((i / 28.0) * math.tau) * (56 if i % 2 == 0 else 42),
-             by + math.sin((i / 28.0) * math.tau) * (56 if i % 2 == 0 else 42))
+            (cbx + math.cos((i / 28.0) * math.tau) * (56 if i % 2 == 0 else 42),
+             cby + math.sin((i / 28.0) * math.tau) * (56 if i % 2 == 0 else 42))
             for i in range(28)
         ]
         cd = ImageDraw.Draw(canvas)
@@ -347,9 +396,12 @@ def draw_top_title_banner(
         cd.polygon(star_pts, fill=(224, 48, 42, int(250 * alpha)))
         pf = load_font(int(f_size * 0.46), style="impact")
         pb = dummy.textbbox((0, 0), part_badge, font=pf)
-        cd.text((bx - (pb[2] - pb[0]) // 2 - pb[0], by - (pb[3] - pb[1]) // 2 - pb[1]), part_badge, font=pf, fill=(255, 244, 150, int(255 * alpha)))
+        cd.text((cbx - (pb[2] - pb[0]) // 2 - pb[0], cby - (pb[3] - pb[1]) // 2 - pb[1]), part_badge, font=pf, fill=(255, 244, 150, int(255 * alpha)))
 
-    composite_pil_onto_cairo(ctx, canvas, screen_space=True)
+    return pil_to_cairo_surface(canvas), x0, y0
+
+
+_SUBTITLE_CACHE: Dict[tuple, Tuple[cairo.ImageSurface, int, int]] = {}
 
 
 def draw_torn_paper_subtitle(
@@ -363,6 +415,24 @@ def draw_torn_paper_subtitle(
 ):
     if not text or not text.strip():
         return
+    # Har subtitle ek baar banta hai, phir cache se lagta hai.
+    # Canvas sirf strip jitna bada hai, poora frame nahi (RAM bachat).
+    key = (w, h, text, highlight_word, watermark, y_ratio)
+    cached = _SUBTITLE_CACHE.get(key)
+    if cached is None:
+        if len(_SUBTITLE_CACHE) > 40:
+            _SUBTITLE_CACHE.clear()
+        cached = _render_subtitle_strip(w, h, text, highlight_word, watermark, y_ratio)
+        _SUBTITLE_CACHE[key] = cached
+    surf, x0, y0 = cached
+    ctx.save()
+    ctx.identity_matrix()
+    ctx.set_source_surface(surf, x0, y0)
+    ctx.paint()
+    ctx.restore()
+
+
+def _render_subtitle_strip(w, h, text, highlight_word, watermark, y_ratio):
     is_vert = h > w
     cy = int(h * (y_ratio if y_ratio is not None else (0.815 if is_vert else 0.875)))
     is_dev = has_devanagari(text)
@@ -403,19 +473,22 @@ def draw_torn_paper_subtitle(
     x0 = (w - box_w) // 2
     y0 = cy - box_h // 2
 
-    canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    margin = 16
+    top_extra = int(f_size * 0.9) if watermark else margin
+    canvas = Image.new("RGBA", (box_w + margin * 2, box_h + top_extra + margin), (0, 0, 0, 0))
     d = ImageDraw.Draw(canvas)
+    bx, by = margin, top_extra  # box ka canvas ke andar sthan
 
     rng = random.Random(hash(text) & 0xFFFF)
     pts = []
     for i in range(25):
-        pts.append((x0 + (box_w * i / 24.0), y0 + rng.uniform(-3.0, 3.0)))
+        pts.append((bx + (box_w * i / 24.0), by + rng.uniform(-3.0, 3.0)))
     for i in range(1, 6):
-        pts.append((x0 + box_w + rng.uniform(-7.0, 5.0), y0 + (box_h * i / 6.0)))
+        pts.append((bx + box_w + rng.uniform(-7.0, 5.0), by + (box_h * i / 6.0)))
     for i in range(24, -1, -1):
-        pts.append((x0 + (box_w * i / 24.0), y0 + box_h + rng.uniform(-3.0, 3.0)))
+        pts.append((bx + (box_w * i / 24.0), by + box_h + rng.uniform(-3.0, 3.0)))
     for i in range(5, 0, -1):
-        pts.append((x0 + rng.uniform(-5.0, 7.0), y0 + (box_h * i / 6.0)))
+        pts.append((bx + rng.uniform(-5.0, 7.0), by + (box_h * i / 6.0)))
 
     d.polygon([(px + 3, py + 7) for px, py in pts], fill=(0, 0, 0, 72))
     d.polygon(pts, fill=(249, 247, 241, 250))
@@ -423,13 +496,13 @@ def draw_torn_paper_subtitle(
     if watermark:
         wf = load_font(int(f_size * 0.46), style="latin")
         wb = dummy.textbbox((0, 0), watermark, font=wf)
-        d.text(((w - (wb[2] - wb[0])) // 2, y0 - int(f_size * 0.72)), watermark, font=wf, fill=(255, 255, 255, 165))
+        d.text(((canvas.width - (wb[2] - wb[0])) // 2, by - int(f_size * 0.72)), watermark, font=wf, fill=(255, 255, 255, 165))
 
     hl_tokens = [tok.strip(".,!?…\"'—-").lower() for tok in (highlight_word or "").split() if tok.strip()]
-    cur_y = y0 + pad_y
+    cur_y = by + pad_y
     sp_w = dummy.textbbox((0, 0), " ", font=font)[2]
     for ln, lw, lh, y_off in line_metrics:
-        cur_x = (w - lw) // 2
+        cur_x = bx + (box_w - lw) // 2
         for wd in ln:
             is_hl = bool(hl_tokens) and (wd.strip(".,!?…\"'—-").lower() in hl_tokens)
             col = (217, 40, 40, 255) if is_hl else (28, 30, 36, 255)
@@ -438,7 +511,7 @@ def draw_torn_paper_subtitle(
             cur_x += (wb[2] - wb[0]) + sp_w
         cur_y += lh + line_gap
 
-    composite_pil_onto_cairo(ctx, canvas, screen_space=True)
+    return pil_to_cairo_surface(canvas), x0 - margin, y0 - top_extra
 
 
 def generate_warm_nostalgia_bgm(out_wav: str, duration_sec: float, sr: int = 44100):
@@ -553,16 +626,21 @@ def mix_voiceover_and_nostalgia_audio(
 
 
 class VideoWriter30FPS:
-    def __init__(self, out_mp4: str, w: int, h: int, audio_wav: str, fps: int = 30):
+    # Naam purana hai, lekin ab 24fps 720p par chalta hai (free tier RAM).
+    # Ek hi encode pass: crf 23 + bitrate cap = YouTube quality, chhota file.
+    def __init__(self, out_mp4: str, w: int, h: int, audio_wav: str, fps: int = 24):
         self.w, self.h, self.fps = w, h, fps
         cmd = [
             "ffmpeg", "-y",
             "-f", "rawvideo", "-pix_fmt", "bgra",
             "-s", f"{w}x{h}", "-r", str(fps), "-i", "-",
             "-i", audio_wav,
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-maxrate", "2500k", "-bufsize", "5000k",
+            "-x264-params", "ref=2:bframes=2",
+            "-threads", "2",
             "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k",
+            "-c:a", "aac", "-b:a", "128k",
             "-shortest", "-movflags", "+faststart",
             out_mp4,
         ]
