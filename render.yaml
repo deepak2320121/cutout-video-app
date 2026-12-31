@@ -1,0 +1,12 @@
+# Render.com Blueprint — dashboard me "New > Blueprint" se repo chuno,
+# ya "New > Web Service" me Docker runtime + Free plan chuno.
+# PORT Render khud deta hai (10000), app.py/Dockerfile use padh lete hain.
+services:
+  - type: web
+    name: cutout-video-app
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true

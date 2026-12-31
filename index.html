@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#17141f">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icons/icon-192.png">
+<title>Cutout Video App — वीडियो बनाओ</title>
+<style>
+  *{box-sizing:border-box} body{font-family:system-ui,sans-serif;background:#17141f;color:#f5f1e6;margin:0;padding:16px}
+  .wrap{max-width:760px;margin:auto}
+  h1{font-size:26px;margin:6px 0 2px} .sub{color:#cbbf9e;margin-bottom:16px;font-size:15px}
+  label{display:block;font-weight:700;margin:18px 0 6px}
+  input[type=text],textarea,select{width:100%;padding:14px;border-radius:10px;border:1px solid #4a4266;background:#241e33;color:#fff;font-size:16px}
+  textarea{min-height:130px}
+  .row{display:flex;gap:12px;flex-wrap:wrap} .row>div{flex:1;min-width:160px}
+  button{background:#f6d03f;color:#1c1a20;border:0;border-radius:12px;padding:16px 22px;font-size:19px;font-weight:800;width:100%;margin-top:24px;cursor:pointer;min-height:56px}
+  button:disabled{opacity:.5}
+  button.small{width:auto;padding:12px 18px;font-size:16px;margin-top:10px;min-height:48px}
+  button.rec{background:#e0302a;color:#fff}
+  .filebtn{display:block;text-align:center;background:#2c2544;border:2px dashed #6b5f96;border-radius:12px;padding:18px;font-weight:700;cursor:pointer;font-size:16px}
+  input[type=file]{display:none}
+  #thumbs{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  #thumbs img{width:72px;height:72px;object-fit:cover;border-radius:8px;border:2px solid #4a4266}
+  #barWrap{background:#241e33;border-radius:10px;height:22px;margin-top:18px;display:none;overflow:hidden}
+  #bar{background:#e0302a;height:100%;width:0%;transition:width .4s}
+  #status{margin-top:10px;color:#cbbf9e;min-height:22px}
+  video{width:100%;border-radius:12px;margin-top:18px;display:none;background:#000}
+  a.dl{display:none;text-align:center;background:#2e9e5b;color:#fff;padding:16px;border-radius:12px;font-weight:800;text-decoration:none;margin-top:12px;font-size:17px}
+  .note{font-size:13px;color:#9c92b5;margin-top:8px}
+  #installBtn{display:none;background:#2e9e5b;color:#fff}
+  audio{width:100%;margin-top:10px;display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🎬 Cutout Video App</h1>
+  <div class="sub">Photo + kahani do, kagaz-cutout style video apne aap ban jayegi.</div>
+  <div id="health" style="padding:12px;border-radius:10px;background:#241e33;font-weight:700">⏳ Server check kar raha hoon...</div>
+  <button id="installBtn">📱 Mobile par App Install Karo</button>
+
+  <label>Video ka Title (pehle scene par dikhega)</label>
+  <input type="text" id="title" placeholder="जैसे: पुरानी हवेली का बंद कमरा">
+
+  <label>Kahani / Script (Hindi me likho — yahi subtitle banega)</label>
+  <textarea id="script" placeholder="बारिश की उस रात अरजुन पुरानी हवेली के सामने खड़ा था। चौकीदार ने कहा, दरवाज़ा मत खोलना..."></textarea>
+
+  <label>Photos — camera ya gallery se (har photo = ek scene)</label>
+  <label class="filebtn" for="photos">📷 Photo Chuno / Camera Kholo</label>
+  <input type="file" id="photos" accept="image/*" multiple>
+  <div id="thumbs"></div>
+  <div class="note" id="photoCount"></div>
+
+  <div class="row">
+    <div>
+      <label>Awaaz (Voiceover)</label>
+      <select id="voice_mode">
+        <option value="tts">Script se Hindi awaaz banao</option>
+        <option value="record">Mobile se apni awaaz record karunga</option>
+        <option value="upload">Audio file upload karunga</option>
+        <option value="none">Sirf music, awaaz nahi</option>
+      </select>
+    </div>
+    <div>
+      <label>Video ka size</label>
+      <select id="aspect">
+        <option value="16:9">16:9 — YouTube long video</option>
+        <option value="9:16">9:16 — Shorts / Reels</option>
+      </select>
+    </div>
+  </div>
+
+  <div id="recordRow" style="display:none">
+    <label>Apni awaaz record karo</label>
+    <button type="button" class="small rec" id="recBtn">🔴 Record Shuru Karo</button>
+    <div class="note" id="recNote">Script padhkar bolo. Record band karne ke baad awaaz sun sakte ho.</div>
+    <audio id="recPreview" controls></audio>
+  </div>
+
+  <div id="audioRow" style="display:none">
+    <label>Apni voice audio file</label>
+    <label class="filebtn" for="audio">🎵 Audio File Chuno</label>
+    <input type="file" id="audio" accept="audio/*">
+    <div class="note" id="audioName"></div>
+  </div>
+
+  <button id="go">▶ Video Banao</button>
+  <div id="barWrap"><div id="bar"></div></div>
+  <div id="status"></div>
+  <video id="preview" controls playsinline></video>
+  <a class="dl" id="download">⬇ Video Download Karo</a>
+  <div class="note">Ye kagaz-cutout animation hai, real AI moving video nahi. Video ki lambai awaaz jitni hogi, har photo ko barabar samay milega — lambi kahani ke liye zyada photo do.</div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+async function checkHealth(){
+  try{
+    const r=await fetch('/api/health',{cache:'no-store'});
+    const ok=r.ok;
+    $('health').textContent=ok?'✅ Server chalu hai — video ban sakti hai':'❌ Server band hai (HTTP '+r.status+') — naya link maango';
+    $('health').style.background=ok?'#1d3a28':'#4a1f1f';
+    return ok;
+  }catch(e){
+    $('health').textContent='❌ Server se connection nahi hai — ye link purana/band ho gaya hai. Naya link maango.';
+    $('health').style.background='#4a1f1f';
+    return false;
+  }
+}
+checkHealth(); setInterval(checkHealth,30000);
+let recordedBlob=null, recorder=null, recChunks=[], recTimer=null, recSec=0;
+
+$('voice_mode').onchange=()=>{
+  $('audioRow').style.display=$('voice_mode').value==='upload'?'block':'none';
+  $('recordRow').style.display=$('voice_mode').value==='record'?'block':'none';
+};
+$('photos').onchange=()=>{
+  const files=[...$('photos').files];
+  $('photoCount').textContent=files.length?files.length+' photo chuni gayi hain':'';
+  $('thumbs').innerHTML='';
+  files.slice(0,24).forEach(f=>{
+    const img=document.createElement('img'); img.src=URL.createObjectURL(f); $('thumbs').appendChild(img);
+  });
+};
+$('audio').onchange=()=>$('audioName').textContent=$('audio').files[0]?$('audio').files[0].name:'';
+
+$('recBtn').onclick=async()=>{
+  if(recorder && recorder.state==='recording'){ recorder.stop(); return; }
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    recChunks=[]; recorder=new MediaRecorder(stream);
+    recorder.ondataavailable=e=>recChunks.push(e.data);
+    recorder.onstop=()=>{
+      stream.getTracks().forEach(t=>t.stop());
+      clearInterval(recTimer);
+      recordedBlob=new Blob(recChunks,{type:recorder.mimeType||'audio/webm'});
+      $('recPreview').src=URL.createObjectURL(recordedBlob);
+      $('recPreview').style.display='block';
+      $('recBtn').textContent='🔴 Phir Se Record Karo';
+      $('recNote').textContent='✅ Awaaz record ho gayi ('+recSec+' second). Ab Video Banao dabao.';
+    };
+    recorder.start(); recSec=0;
+    $('recBtn').textContent='⏹ Record Band Karo (0s)';
+    recTimer=setInterval(()=>{recSec++; $('recBtn').textContent='⏹ Record Band Karo ('+recSec+'s)';},1000);
+  }catch(e){
+    $('recNote').textContent='❌ Microphone nahi khula. Browser ko mic ki permission do. (Record sirf https ya localhost par chalta hai — WiFi wale address par na chale to audio file upload wala option use karo.)';
+  }
+};
+
+async function shrinkPhoto(file){
+  try{
+    const img=await createImageBitmap(file);
+    const max=1280, scale=Math.min(1,max/Math.max(img.width,img.height));
+    if(scale>=1 && file.size<400000) return file;
+    const c=document.createElement('canvas');
+    c.width=Math.round(img.width*scale); c.height=Math.round(img.height*scale);
+    c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+    return await new Promise(res=>c.toBlob(b=>res(b||file),'image/jpeg',0.82));
+  }catch(e){ return file; }
+}
+
+$('go').onclick=async()=>{
+  const mode=$('voice_mode').value;
+  if(!$('photos').files.length){ $('status').textContent='❌ Pehle kam se kam ek photo chuno'; return; }
+  if(mode==='record' && !recordedBlob){ $('status').textContent='❌ Pehle awaaz record karo'; return; }
+  if(mode==='upload' && !$('audio').files[0]){ $('status').textContent='❌ Pehle audio file chuno'; return; }
+  const fd=new FormData();
+  fd.append('title',$('title').value); fd.append('script',$('script').value);
+  fd.append('voice_mode',mode==='record'?'upload':mode); fd.append('aspect',$('aspect').value);
+  $('status').textContent='Photo taiyaar kar raha hoon...';
+  for(const f of $('photos').files) fd.append('photos',await shrinkPhoto(f),f.name.replace(/\.[^.]+$/,'')+'.jpg');
+  if(mode==='record') fd.append('audio',recordedBlob,'voice-record.webm');
+  else if($('audio').files[0]) fd.append('audio',$('audio').files[0]);
+  $('go').disabled=true; $('preview').style.display='none'; $('download').style.display='none';
+  $('barWrap').style.display='block'; $('bar').style.width='3%'; $('status').textContent='Bhej raha hoon...';
+  try{
+    if(!(await checkHealth())) throw new Error('Server band hai ya link purana ho gaya hai. Naya link maango, phir isi page ko naye link se kholo. Photo/script yahin rahenge, dobara bharna nahi padega.');
+    let r=null, lastErr=null;
+    for(let attempt=1; attempt<=3 && !r; attempt++){
+      try{ r=await fetch('/api/render',{method:'POST',body:fd}); }
+      catch(e){ lastErr=e; $('status').textContent='Connection atka, dobara bhej raha hoon ('+attempt+'/3)...'; await new Promise(res=>setTimeout(res,2000)); }
+    }
+    if(!r) throw new Error('Server tak photo nahi pahunche ('+(lastErr?lastErr.message:'network error')+'). Link purana/band ho sakta hai — naya link lekar phir try karo.');
+    if(!r.ok) throw new Error('Server ne error diya: HTTP '+r.status);
+    const j=await r.json();
+    if(j.error) throw new Error(j.error);
+    const timer=setInterval(async()=>{
+      const s=await (await fetch('/api/status/'+j.job_id)).json();
+      $('bar').style.width=(s.progress||0)+'%'; $('status').textContent=s.message||'';
+      if(s.status==='done'){
+        clearInterval(timer); $('go').disabled=false;
+        $('preview').src=s.video; $('preview').style.display='block';
+        $('download').href=s.video+'?download=1'; $('download').style.display='block';
+        $('status').textContent='✅ Video taiyaar hai! ('+(s.duration||'')+' second)';
+      }else if(s.status==='error'){
+        clearInterval(timer); $('go').disabled=false; $('status').textContent='❌ '+s.message;
+      }
+    },1200);
+  }catch(e){ $('go').disabled=false; $('status').textContent='❌ '+e.message; }
+};
+
+// PWA install
+let installPrompt=null;
+window.addEventListener('beforeinstallprompt',e=>{ e.preventDefault(); installPrompt=e; $('installBtn').style.display='block'; });
+$('installBtn').onclick=async()=>{ if(installPrompt){ installPrompt.prompt(); await installPrompt.userChoice; $('installBtn').style.display='none'; } };
+if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
+</script>
+</body>
+</html>
