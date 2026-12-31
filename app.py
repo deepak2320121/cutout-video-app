@@ -166,7 +166,7 @@ def render_job(job_id, title, script, photo_paths, voice_mode, audio_path, aspec
         # Mobile download ke liye size chhota karo (tunnel par bada file atak jata hai)
         job.update(status="render", progress=97, message="Video chhota kar raha hoon...")
         small = os.path.join(work, "video-small.mp4")
-        r = subprocess.run(["ffmpeg", "-y", "-i", out_mp4, "-c:v", "libx264",
+        r = subprocess.run(["ffmpeg", "-y", "-threads", "2", "-i", out_mp4, "-c:v", "libx264", "-threads", "2",
                             "-preset", "veryfast", "-crf", "30", "-maxrate", "600k",
                             "-bufsize", "1200k", "-c:a", "aac", "-b:a", "96k",
                             "-movflags", "+faststart", small],

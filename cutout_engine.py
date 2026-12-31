@@ -561,6 +561,7 @@ class VideoWriter30FPS:
             "-s", f"{w}x{h}", "-r", str(fps), "-i", "-",
             "-i", audio_wav,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+            "-threads", "2",  # host ke saare cores = 1 GB se zyada RAM
             "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k",
             "-shortest", "-movflags", "+faststart",
